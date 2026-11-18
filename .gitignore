@@ -20,6 +20,8 @@ mad2-trekking-wireframe.pdf
 celerybeat*
 test/
 tests/
+__tests__/
+e2e/
 doc/
 
 # Environment and local secrets
