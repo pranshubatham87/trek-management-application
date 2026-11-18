@@ -1,0 +1,4 @@
+In this service folder, we write the fetch function through which we collect the data from the frontend and call the backend API and pass that data to the backend API, now backend accept that data and process it.
+Besides, based on that data sending by frontend it updates the UI.
+
+In Axios, interceptors are functions that allow you to intercept and modify requests or responses before they are handled by then or catch. They are useful for tasks like adding authorization headers, logging, error handling, or transforming data globally.

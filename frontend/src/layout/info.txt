@@ -1,0 +1,66 @@
+In this folder we create the layout for each role.
+
+Ex:
+
+
+<script>
+import { useAuthStore } from "@/stores/auth";
+
+export default {
+  data() {
+    return {
+      authStore: useAuthStore(),
+    };
+  },
+  methods: {
+    logout() {
+      this.authStore.logout();
+      this.$router.push("/login");
+    },
+  },
+};
+</script>
+
+<template>
+  <div class="manager-layout">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-brand text-primary fs-5">
+        <img src="@/assets/logo.png" alt="Jobsy Logo" style="height: 50px; width: auto; object-fit: contain;" />
+        <span class="badge-role ms-auto mt-1">Manager</span>
+      </div>
+
+      <nav>
+        <router-link to="/manager/dashboard">
+          <i class="bi bi-speedometer2"></i> Dashboard
+        </router-link>
+        <router-link to="/manager/candidates">
+          <i class="bi bi-person-lines-fill"></i> Candidates
+        </router-link>
+        <router-link to="/manager/employers">
+          <i class="bi bi-building"></i> Employers
+        </router-link>
+        <router-link to="/manager/campaigns">
+          <i class="bi bi-briefcase-fill"></i> Campaigns
+        </router-link>
+        <router-link to="/manager/applications">
+          <i class="bi bi-file-earmark-text-fill"></i> Applications
+        </router-link>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="text-white-50 small mb-1">{{ authStore.user?.name }}</div>
+        <button class="btn btn-sm btn-outline-light w-100" @click="logout">
+          <i class="bi bi-box-arrow-right"></i> Logout
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main-content">
+      <router-view />
+    </main>
+  </div>
+</template>
+
+

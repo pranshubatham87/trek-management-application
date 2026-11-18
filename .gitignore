@@ -1,0 +1,48 @@
+# Python and Flask
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+instance/
+.pytest_cache/
+
+# Local notes and project handout
+cmd
+cmd.txt
+fix.txt
+issues_raised.txt
+milestones.txt
+seed_demo_data.txt
+mad2-trekking.pdf
+mad2-trekking-wireframe.pdf
+
+# Generated task schedules and local documentation/test data
+celerybeat*
+test/
+tests/
+doc/
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Vue/Vite
+node_modules/
+dist/
+.vite/
+
+# SQLite and Redis
+*.sqlite
+*.sqlite3
+*.db
+dump.rdb
+appendonly.aof
+
+# Editor and operating-system files
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
