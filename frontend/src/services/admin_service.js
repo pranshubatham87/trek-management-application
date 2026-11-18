@@ -106,6 +106,10 @@ export const blacklist_user = async (userId) => {
     return await API_Client.post(`${ADMIN_API_BASE}/users/${userId}/blacklist`)
 }
 
+export const unblacklist_user = async (userId) => {
+    return await API_Client.post(`${ADMIN_API_BASE}/users/${userId}/unblacklist`)
+}
+
 export const deactivate_user = async (userId) => {
     return await API_Client.post(`${ADMIN_API_BASE}/users/${userId}/deactivate`)
 }

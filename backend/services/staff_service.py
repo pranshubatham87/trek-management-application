@@ -195,6 +195,49 @@ def update_trek_slots(trek_id, staff_id, additional_slots):
         return {"message": f"Error updating slots: {str(e)}", "status_code": 500}
 
 
+def remove_trek_slots(trek_id, staff_id, slots_to_remove):
+    try:
+        trek, error = _get_assigned_trek(staff_id, trek_id)
+        if error:
+            return error
+        if trek.activity_status in ('started', 'completed'):
+            return {"message": "Slots cannot be changed after the trek has started", "status_code": 400}
+
+        try:
+            slots_to_remove = int(slots_to_remove)
+        except (TypeError, ValueError):
+            return {"message": "Slots to remove must be an integer", "status_code": 400}
+        if slots_to_remove <= 0:
+            return {"message": "Slots to remove must be positive", "status_code": 400}
+        if slots_to_remove > trek.available_slots:
+            return {
+                "message": f"Cannot remove more than {trek.available_slots} unbooked slots",
+                "status_code": 400,
+            }
+
+        occupied_slots = Booking.query.filter(
+            Booking.trek_id == trek.id,
+            Booking.is_deleted.is_(False),
+            func.lower(Booking.status) != 'cancelled',
+        ).count()
+        if trek.total_slots - slots_to_remove < occupied_slots:
+            return {"message": "Slot total cannot be reduced below registered participants", "status_code": 400}
+
+        trek.available_slots -= slots_to_remove
+        trek.total_slots -= slots_to_remove
+        db.session.commit()
+        Delete('user:available_treks')
+        return {
+            "message": "Trek slots removed successfully",
+            "status_code": 200,
+            "new_available_slots": trek.available_slots,
+            "new_total_slots": trek.total_slots,
+        }
+    except Exception as e:
+        db.session.rollback()
+        return {"message": f"Error removing slots: {str(e)}", "status_code": 500}
+
+
 def toggle_trek_status(trek_id, staff_id, new_status):
     try:
         trek, error = _get_assigned_trek(staff_id, trek_id)
@@ -221,6 +264,17 @@ def toggle_trek_status(trek_id, staff_id, new_status):
             }
         if new_status not in allowed_transitions.get(old_status, set()):
             return {"message": f"Cannot change trek status from {old_status} to {new_status}", "status_code": 400}
+        if new_status == 'completed':
+            confirmed_participants = Booking.query.filter(
+                Booking.trek_id == trek.id,
+                Booking.is_deleted.is_(False),
+                func.lower(Booking.status) == 'confirmed',
+            ).count()
+            if confirmed_participants < 1:
+                return {
+                    "message": "At least one confirmed participant is required to complete the trek",
+                    "status_code": 400,
+                }
 
         trek.activity_status = new_status
         if new_status == 'completed':

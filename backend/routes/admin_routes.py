@@ -24,6 +24,7 @@ from services.admin_services import (
 	invalidate_admin_dashboard_cache,
 	search_admin_entities,
 	unassign_staff,
+	unblacklist_user,
 	update_staff,
 	view_all_bookings,
 )
@@ -232,6 +233,12 @@ def cancel_booking_request(booking_id):
 @role_required('admin')
 def blacklist_account(user_id):
 	return _respond(blacklist_user(user_id))
+
+
+@admin_bp.post('/users/<int:user_id>/unblacklist')
+@role_required('admin')
+def unblacklist_account(user_id):
+	return _respond(unblacklist_user(user_id))
 
 
 @admin_bp.post('/users/<int:user_id>/deactivate')

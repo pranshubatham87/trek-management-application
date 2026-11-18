@@ -3,6 +3,7 @@ from flask_jwt_extended import get_jwt_identity
 
 from services.staff_service import (
     list_trek_participants,
+    remove_trek_slots,
     staff_dashboard,
     toggle_trek_status,
     update_participant_status,
@@ -64,6 +65,15 @@ def change_trek_slots(trek_id):
     if error:
         return jsonify(error=error), 400
     return _respond(update_trek_slots(trek_id, _staff_id(), payload['additional_slots']))
+
+
+@staff_bp.patch('/treks/<int:trek_id>/slots/remove')
+@role_required('staff')
+def remove_trek_slot_count(trek_id):
+    payload, error = _json_payload(('slots_to_remove',))
+    if error:
+        return jsonify(error=error), 400
+    return _respond(remove_trek_slots(trek_id, _staff_id(), payload['slots_to_remove']))
 
 
 @staff_bp.patch('/treks/<int:trek_id>/status')

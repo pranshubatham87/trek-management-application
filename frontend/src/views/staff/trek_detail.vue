@@ -6,6 +6,7 @@ import { useStaffStore } from '@/stores/staff'
 const route = useRoute()
 const staffStore = useStaffStore()
 const additionalSlots = ref(1)
+const slotsToRemove = ref(1)
 const notice = ref('')
 const trekId = computed(() => Number(route.params.trekId))
 const trek = computed(() => staffStore.selectedTrek)
@@ -17,6 +18,16 @@ async function addSlots() {
 	notice.value = ''
 	try {
 		const result = await staffStore.addSlots(trekId.value, additionalSlots.value)
+		notice.value = result.message
+	} catch {
+		// The store exposes the request error.
+	}
+}
+
+async function removeSlots() {
+	notice.value = ''
+	try {
+		const result = await staffStore.removeSlots(trekId.value, slotsToRemove.value)
 		notice.value = result.message
 	} catch {
 		// The store exposes the request error.
@@ -69,16 +80,23 @@ async function setParticipantStatus(bookingId, status) {
 				<div class="col-lg-5">
 					<section class="border rounded p-3 h-100" aria-labelledby="trek-controls-heading">
 						<h2 id="trek-controls-heading" class="h5 mb-3">Trek controls</h2>
-						<form class="row g-2 align-items-end mb-4" @submit.prevent="addSlots">
-							<div class="col"><label for="additional-slots" class="form-label">Add slots</label><input id="additional-slots" v-model.number="additionalSlots" class="form-control" type="number" min="1" step="1" required></div>
-							<div class="col-auto"><button class="btn btn-outline-primary" type="submit" :disabled="staffStore.loading || trek.status === 'started' || trek.status === 'completed'">Add</button></div>
-						</form>
+						<div class="row g-3 mb-4">
+							<form class="col-md-6" @submit.prevent="addSlots">
+								<label for="additional-slots" class="form-label">Add slots</label>
+								<div class="input-group"><input id="additional-slots" v-model.number="additionalSlots" class="form-control" type="number" min="1" step="1" required><button class="btn btn-outline-primary" type="submit" :disabled="staffStore.loading || trek.status === 'started' || trek.status === 'completed'">Add</button></div>
+							</form>
+							<form class="col-md-6" @submit.prevent="removeSlots">
+								<label for="slots-to-remove" class="form-label">Remove unbooked slots</label>
+								<div class="input-group"><input id="slots-to-remove" v-model.number="slotsToRemove" class="form-control" type="number" min="1" :max="trek.available_slots" required><button class="btn btn-outline-danger" type="submit" :disabled="staffStore.loading || trek.status === 'started' || trek.status === 'completed' || trek.available_slots < 1">Remove</button></div>
+							</form>
+						</div>
 						<div class="d-flex flex-wrap gap-2">
 							<button v-if="trek.status === 'open'" class="btn btn-outline-secondary" type="button" :disabled="staffStore.loading" @click="setTrekStatus('closed')">Close bookings</button>
 							<button v-if="trek.status === 'closed'" class="btn btn-outline-primary" type="button" :disabled="staffStore.loading" @click="setTrekStatus('open')">Reopen bookings</button>
 							<button v-if="trek.status === 'open'" class="btn btn-primary" type="button" :disabled="staffStore.loading" @click="setTrekStatus('started')">Mark started</button>
-							<button v-if="trek.status === 'started'" class="btn btn-success" type="button" :disabled="staffStore.loading" @click="setTrekStatus('completed')">Mark completed</button>
+							<button v-if="trek.status === 'started'" class="btn btn-success" type="button" :disabled="staffStore.loading || !staffStore.participants.some((participant) => participant.status === 'confirmed')" @click="setTrekStatus('completed')">Mark completed</button>
 						</div>
+						<p v-if="trek.status === 'started' && !staffStore.participants.some((participant) => participant.status === 'confirmed')" class="form-text mt-2 mb-0">At least one confirmed participant is required to complete this trek.</p>
 					</section>
 				</div>
 				<div class="col-lg-7"><section class="border rounded p-3 h-100" aria-labelledby="description-heading"><h2 id="description-heading" class="h5">Description</h2><p class="mb-0 text-secondary">{{ trek.description }}</p></section></div>

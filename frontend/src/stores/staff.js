@@ -5,6 +5,7 @@ import {
 	getAssignedTreks,
 	getStaffDashboard,
 	getTrekParticipants,
+	removeTrekSlots,
 	updateAssignedTrekStatus,
 	updateTrekParticipantStatus,
 } from '@/services/staffService'
@@ -57,6 +58,13 @@ export const useStaffStore = defineStore('staff', {
 
 		async addSlots(trekId, additionalSlots) {
 			const response = await this.run(() => addTrekSlots(trekId, additionalSlots))
+			await this.loadDashboard()
+			if (this.selectedTrek?.id === trekId) await this.loadTrek(trekId)
+			return response.data
+		},
+
+		async removeSlots(trekId, slotsToRemove) {
+			const response = await this.run(() => removeTrekSlots(trekId, slotsToRemove))
 			await this.loadDashboard()
 			if (this.selectedTrek?.id === trekId) await this.loadTrek(trekId)
 			return response.data

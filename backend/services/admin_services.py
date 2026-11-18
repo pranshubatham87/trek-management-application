@@ -225,10 +225,10 @@ def delete_user(user_id):
     if not user:
         return {"message": "User not found", "status_code": 404}
     bookings = Booking.query.filter_by(user_id=user_id, is_deleted=False).all()
-    if any(booking.status == 'confirmed' for booking in bookings):
+    if any(booking.status.lower() == 'confirmed' for booking in bookings):
         return {"message": "Cannot delete user with existing bookings", "status_code": 400}
     for booking in bookings:
-        if booking.status == 'pending':
+        if booking.status.lower() == 'pending':
             booking.status = 'cancelled'
             trek = Trek.query.filter_by(id=booking.trek_id).first()
             if trek:
@@ -744,6 +744,26 @@ def blacklist_user(user_id):
         "message" : "User is blacklisted successfully",
         "status_code" : 200
     }
+
+
+def unblacklist_user(user_id):
+    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    if not user:
+        return {"message": "User not found", "status_code": 404}
+    if user.role not in ('trekker', 'staff'):
+        return {"message": "Only users and staff can be removed from the blacklist", "status_code": 400}
+    if not user.is_blacklist:
+        return {"message": "User is not blacklisted", "status_code": 400}
+
+    user.is_blacklist = False
+    user.is_active = True
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return {"message": "Unable to remove user from the blacklist", "status_code": 500}
+    _invalidate_admin_caches()
+    return {"message": "User removed from the blacklist and activated", "status_code": 200}
 
 
 def deactivate_user(user_id):

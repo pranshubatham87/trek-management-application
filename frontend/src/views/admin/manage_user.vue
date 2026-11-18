@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAdminUserStore } from '@/stores/admin_user'
-import { activate_user, blacklist_user, deactivate_user } from '@/services/admin_service'
+import { activate_user, blacklist_user, deactivate_user, unblacklist_user } from '@/services/admin_service'
 
 const adminStore = useAdminUserStore()
 const query = ref('')
@@ -18,12 +18,28 @@ async function setAccountStatus(user, action) {
     notice.value = ''
     actionError.value = ''
     try {
-        const request = action === 'blacklist' ? blacklist_user(user.id) : user.is_active ? deactivate_user(user.id) : activate_user(user.id)
+        const request = action === 'blacklist'
+            ? blacklist_user(user.id)
+            : action === 'unblacklist'
+                ? unblacklist_user(user.id)
+                : user.is_active ? deactivate_user(user.id) : activate_user(user.id)
         const response = await request
         notice.value = response.data.message
         await adminStore.loadUsers()
     } catch (error) {
         actionError.value = error.response?.data?.message || error.response?.data?.error || 'Unable to update trekker status.'
+    }
+}
+
+async function removeUser(user) {
+    if (!window.confirm(`Delete trekker account for ${user.fullname}?`)) return
+    notice.value = ''
+    actionError.value = ''
+    try {
+        const response = await adminStore.deleteUser(user.id)
+        notice.value = response.message
+    } catch (error) {
+        actionError.value = error.response?.data?.message || error.response?.data?.error || 'Unable to delete trekker account.'
     }
 }
 </script>
@@ -54,8 +70,10 @@ async function setAccountStatus(user, action) {
                         <td><span class="badge" :class="user.is_blacklist ? 'text-bg-danger' : user.is_active ? 'text-bg-success' : 'text-bg-secondary'">{{ user.is_blacklist ? 'Blacklisted' : user.is_active ? 'Active' : 'Inactive' }}</span></td>
                         <td class="text-end text-nowrap">
                             <RouterLink class="btn btn-sm btn-outline-primary me-2" :to="`/admin/update_user/${user.id}`">Edit</RouterLink>
-                            <button v-if="!user.is_blacklist" class="btn btn-sm me-2" :class="user.is_active ? 'btn-outline-secondary' : 'btn-outline-success'" type="button" :disabled="adminStore.loading" @click="setAccountStatus(user, 'toggle')">{{ user.is_active ? 'Deactivate' : 'Activate' }}</button>
+                            <button v-if="user.is_blacklist" class="btn btn-sm btn-outline-success me-2" type="button" :disabled="adminStore.loading" @click="setAccountStatus(user, 'unblacklist')">Unblacklist</button>
+                            <button v-else class="btn btn-sm me-2" :class="user.is_active ? 'btn-outline-secondary' : 'btn-outline-success'" type="button" :disabled="adminStore.loading" @click="setAccountStatus(user, 'toggle')">{{ user.is_active ? 'Deactivate' : 'Activate' }}</button>
                             <button v-if="!user.is_blacklist" class="btn btn-sm btn-outline-danger" type="button" :disabled="adminStore.loading" @click="setAccountStatus(user, 'blacklist')">Blacklist</button>
+                            <button class="btn btn-sm btn-outline-danger" type="button" :disabled="adminStore.loading" @click="removeUser(user)">Delete</button>
                         </td>
                     </tr>
                     <tr v-if="!adminStore.loading && !filteredUsers.length"><td colspan="6" class="text-center text-secondary py-4">No users found.</td></tr>

@@ -7,6 +7,7 @@ import {
 	activate_user,
 	blacklist_user,
 	deactivate_user,
+	unblacklist_user,
 } from '@/services/admin_service'
 
 const staff = ref([])
@@ -89,7 +90,9 @@ async function updateStatus(person, action) {
 	try {
 		const response = action === 'blacklist'
 			? await blacklist_user(person.id)
-			: person.is_active ? await deactivate_user(person.id) : await activate_user(person.id)
+			: action === 'unblacklist'
+				? await unblacklist_user(person.id)
+				: person.is_active ? await deactivate_user(person.id) : await activate_user(person.id)
 		notice.value = response.data.message
 		await loadStaff()
 	} catch (requestError) {
@@ -143,7 +146,8 @@ async function updateStatus(person, action) {
 							<td><span class="badge" :class="person.is_blacklist ? 'text-bg-danger' : person.is_active ? 'text-bg-success' : 'text-bg-warning'">{{ person.is_blacklist ? 'Blacklisted' : person.is_active ? 'Active' : 'Pending' }}</span></td>
 							<td class="text-end text-nowrap">
 								<button class="btn btn-sm btn-outline-primary me-2" type="button" :disabled="loading" @click="beginEdit(person)">Edit</button>
-								<button v-if="!person.is_blacklist" class="btn btn-sm btn-outline-secondary me-2" type="button" :disabled="loading" @click="updateStatus(person, 'toggle')">{{ person.is_active ? 'Deactivate' : 'Activate' }}</button>
+								<button v-if="person.is_blacklist" class="btn btn-sm btn-outline-success me-2" type="button" :disabled="loading" @click="updateStatus(person, 'unblacklist')">Unblacklist</button>
+								<button v-else class="btn btn-sm btn-outline-secondary me-2" type="button" :disabled="loading" @click="updateStatus(person, 'toggle')">{{ person.is_active ? 'Deactivate' : 'Activate' }}</button>
 								<button v-if="!person.is_blacklist" class="btn btn-sm btn-outline-danger me-2" type="button" :disabled="loading" @click="updateStatus(person, 'blacklist')">Blacklist</button>
 								<button class="btn btn-sm btn-outline-danger" type="button" :disabled="loading" @click="remove(person)">Delete</button>
 							</td>

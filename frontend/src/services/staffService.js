@@ -24,6 +24,12 @@ export const addTrekSlots = (trekId, additionalSlots) => {
 	})
 }
 
+export const removeTrekSlots = (trekId, slotsToRemove) => {
+	return API_Client.patch(`${STAFF_API_BASE}/treks/${trekId}/slots/remove`, {
+		slots_to_remove: slotsToRemove,
+	})
+}
+
 export const updateAssignedTrekStatus = (trekId, status) => {
 	return API_Client.patch(`${STAFF_API_BASE}/treks/${trekId}/status`, { status })
 }
