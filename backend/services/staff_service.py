@@ -1,8 +1,16 @@
-from models.models import Booking, Trek, User
-from sys_cache.redis import Delete
+import logging
+import uuid
+
+from models.models import Booking, OutboxEvent, Trek, User
+from sys_cache.redis import DeleteCache
 from config.database import db
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.exc import StaleDataError
+from utils.request_context import current_request_id, current_user_id
+
+
+logger = logging.getLogger(__name__)
 
 
 def _get_assigned_trek(staff_id, trek_id):
@@ -16,7 +24,7 @@ def _get_assigned_trek(staff_id, trek_id):
     if not staff:
         return None, {"message": "Staff not found or inactive", "status_code": 404}
 
-    trek = Trek.query.filter_by(
+    trek = Trek.query.with_for_update().filter_by(
         id=trek_id,
         assigned_staff_id=staff_id,
         is_deleted=False,
@@ -98,8 +106,9 @@ def staff_dashboard(staff_id):
                 } for trek in assigned_treks
             ]
         }
-    except Exception as e:
-        return {"message": f"Error fetching dashboard: {str(e)}", "status_code": 500}
+    except Exception:
+        logger.exception('Staff dashboard query failed for staff %s', staff_id)
+        return {"message": "Unable to fetch dashboard right now", "status_code": 503}
 
 
 def view_trek(staff_id, trek_id=None):
@@ -142,8 +151,9 @@ def view_trek(staff_id, trek_id=None):
             "bookings_count": len(bookings),
             "bookings": [_serialize_participant(booking) for booking in bookings]
         }
-    except Exception as e:
-        return {"message": f"Error fetching trek details: {str(e)}", "status_code": 500}
+    except Exception:
+        logger.exception('Staff trek query failed for staff %s', staff_id)
+        return {"message": "Unable to fetch trek details right now", "status_code": 503}
 
 
 def list_trek_participants(staff_id, trek_id):
@@ -159,8 +169,9 @@ def list_trek_participants(staff_id, trek_id):
             "total": len(participants),
             "participants": [_serialize_participant(booking) for booking in participants],
         }
-    except Exception as e:
-        return {"message": f"Error fetching participants: {str(e)}", "status_code": 500}
+    except Exception:
+        logger.exception('Participant query failed for trek %s', trek_id)
+        return {"message": "Unable to fetch participants right now", "status_code": 503}
 
 
 def update_trek_slots(trek_id, staff_id, additional_slots):
@@ -182,7 +193,7 @@ def update_trek_slots(trek_id, staff_id, additional_slots):
         trek.available_slots += additional_slots
         trek.total_slots += additional_slots
         db.session.commit()
-        Delete('user:available_treks')
+        DeleteCache('user:available_treks')
 
         return {
             "message": "Trek slots updated successfully",
@@ -190,9 +201,13 @@ def update_trek_slots(trek_id, staff_id, additional_slots):
             "new_available_slots": trek.available_slots,
             "new_total_slots": trek.total_slots
         }
-    except Exception as e:
+    except StaleDataError:
         db.session.rollback()
-        return {"message": f"Error updating slots: {str(e)}", "status_code": 500}
+        return {"message": "Trek inventory changed; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Staff slot increase failed for trek %s', trek_id)
+        return {"message": "Unable to update trek slots right now", "status_code": 503}
 
 
 def remove_trek_slots(trek_id, staff_id, slots_to_remove):
@@ -226,16 +241,20 @@ def remove_trek_slots(trek_id, staff_id, slots_to_remove):
         trek.available_slots -= slots_to_remove
         trek.total_slots -= slots_to_remove
         db.session.commit()
-        Delete('user:available_treks')
+        DeleteCache('user:available_treks')
         return {
             "message": "Trek slots removed successfully",
             "status_code": 200,
             "new_available_slots": trek.available_slots,
             "new_total_slots": trek.total_slots,
         }
-    except Exception as e:
+    except StaleDataError:
         db.session.rollback()
-        return {"message": f"Error removing slots: {str(e)}", "status_code": 500}
+        return {"message": "Trek inventory changed; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Staff slot reduction failed for trek %s', trek_id)
+        return {"message": "Unable to remove trek slots right now", "status_code": 503}
 
 
 def toggle_trek_status(trek_id, staff_id, new_status):
@@ -284,7 +303,7 @@ def toggle_trek_status(trek_id, staff_id, new_status):
                 func.lower(Booking.status) == 'confirmed',
             ).update({Booking.status: 'completed'}, synchronize_session=False)
         db.session.commit()
-        Delete('user:available_treks')
+        DeleteCache('user:available_treks')
 
         return {
             "message": f"Trek status updated from {old_status} to {new_status}",
@@ -292,22 +311,33 @@ def toggle_trek_status(trek_id, staff_id, new_status):
             "trek_id": trek.id,
             "new_status": trek.activity_status
         }
-    except Exception as e:
+    except StaleDataError:
         db.session.rollback()
-        return {"message": f"Error updating trek status: {str(e)}", "status_code": 500}
+        return {"message": "Trek status changed; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Staff status update failed for trek %s', trek_id)
+        return {"message": "Unable to update trek status right now", "status_code": 503}
 
 
 def update_participant_status(booking_id, staff_id, new_status, trek_id=None):
     try:
-        booking = Booking.query.filter_by(id=booking_id, is_deleted=False).first()
-        if not booking:
+        booking_ref = Booking.query.filter_by(id=booking_id, is_deleted=False).first()
+        if not booking_ref:
             return {"message": "Participant booking not found", "status_code": 404}
-        if trek_id is not None and booking.trek_id != trek_id:
+        if trek_id is not None and booking_ref.trek_id != trek_id:
             return {"message": "Booking does not belong to this trek", "status_code": 404}
 
-        trek, error = _get_assigned_trek(staff_id, booking.trek_id)
+        trek, error = _get_assigned_trek(staff_id, booking_ref.trek_id)
         if error:
             return {"message": "Booking is not for a trek assigned to this staff member", "status_code": 403}
+        booking = Booking.query.with_for_update().filter_by(
+            id=booking_id,
+            trek_id=trek.id,
+            is_deleted=False,
+        ).first()
+        if not booking:
+            return {"message": "Participant booking not found", "status_code": 404}
         if trek.activity_status in ('started', 'completed'):
             return {"message": "Participants cannot be changed after the trek has started", "status_code": 400}
 
@@ -316,27 +346,66 @@ def update_participant_status(booking_id, staff_id, new_status, trek_id=None):
             return {"message": "Participant status must be confirmed or cancelled", "status_code": 400}
 
         current_status = booking.status.lower()
+        if current_status not in ('pending', 'confirmed', 'cancelled'):
+            return {"message": "Booking cannot be changed in its current state", "status_code": 409}
         if current_status == 'cancelled' and new_status != 'cancelled':
             return {"message": "Cancelled bookings cannot be reactivated", "status_code": 400}
         if current_status == new_status:
             return {"message": "Participant already has this status", "status_code": 200}
 
         if new_status == 'cancelled':
+            released = db.session.execute(
+                update(Trek)
+                .where(
+                    Trek.id == trek.id,
+                    Trek.version_id == trek.version_id,
+                    Trek.available_slots < Trek.total_slots,
+                )
+                .values(
+                    available_slots=Trek.available_slots + 1,
+                    version_id=Trek.version_id + 1,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if released.rowcount != 1:
+                db.session.rollback()
+                return {"message": "Trek inventory changed; refresh and retry", "status_code": 409}
             booking.status = 'cancelled'
-            trek.available_slots = min(trek.available_slots + 1, trek.total_slots)
+            db.session.add(OutboxEvent(
+                id=uuid.uuid4().hex,
+                event_type='send_booking_cancellation_email',
+                payload={
+                    'args': [
+                        booking.user.email,
+                        booking.user.fullname,
+                        booking.id,
+                        trek.trek_name,
+                        trek.location,
+                        trek.start_date.isoformat(),
+                    ],
+                    'request_id': current_request_id.get(),
+                    'user_id': current_user_id.get(),
+                },
+            ))
         else:
             booking.status = 'confirmed'
 
         db.session.commit()
         if new_status == 'cancelled':
-            Delete('user:available_treks')
+            db.session.refresh(trek)
+        if new_status == 'cancelled':
+            DeleteCache('user:available_treks')
         return {
             "message": "Participant status updated successfully",
             "status_code": 200,
             "booking_id": booking.id,
             "status": booking.status,
         }
-    except Exception as e:
+    except StaleDataError:
         db.session.rollback()
-        return {"message": f"Error updating participant: {str(e)}", "status_code": 500}
+        return {"message": "Participant booking changed; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Participant update failed for booking %s', booking_id)
+        return {"message": "Unable to update participant right now", "status_code": 503}
 

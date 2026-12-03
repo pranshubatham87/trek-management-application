@@ -1,14 +1,20 @@
-import json
+import logging
+import uuid
 from datetime import datetime, timedelta
-from models.models import Booking, StaffProfile, Trek, User
+from models.models import Booking, OutboxEvent, StaffProfile, Trek, User
 from config.database import db
 from config.config import Config
 from werkzeug.security import check_password_hash, generate_password_hash
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm import joinedload
 from .auth_services import register_user
-from sys_cache.redis import Get, Add, Delete
+from sys_cache.redis import DeleteCache, GetOrSetJSON
+from utils.request_context import current_request_id, current_user_id
+
+
+logger = logging.getLogger(__name__)
 
 
 DASHBOARD_CACHE_KEY = 'admin:dashboard:data'
@@ -18,15 +24,67 @@ GET_ALL_TREK = "all_trek:data"
 
 
 def invalidate_admin_dashboard_cache(key):
-    return Delete(key)
+    return DeleteCache(key)
 
 
 def _invalidate_admin_caches():
     for key in (DASHBOARD_CACHE_KEY, GET_ALL_USERS, GET_ALL_STAFF, GET_ALL_TREK, 'user:available_treks'):
-        Delete(key)
+        DeleteCache(key)
 
 
-def get_public_statistics():
+def _lock_user_bookings_and_treks(user_id):
+    initial_bookings = Booking.query.filter_by(
+        user_id=user_id,
+        is_deleted=False,
+    ).order_by(Booking.trek_id, Booking.id).all()
+    pending_trek_ids = sorted({
+        booking.trek_id
+        for booking in initial_bookings
+        if booking.status.lower() == 'pending'
+    })
+    treks = {
+        trek.id: trek
+        for trek in Trek.query.filter(Trek.id.in_(pending_trek_ids))
+        .order_by(Trek.id)
+        .with_for_update()
+        .all()
+    } if pending_trek_ids else {}
+    bookings = Booking.query.filter_by(
+        user_id=user_id,
+        is_deleted=False,
+    ).order_by(Booking.trek_id, Booking.id).with_for_update().all()
+    return bookings, treks
+
+
+def _cancel_pending_bookings(user, bookings, treks):
+    for booking in bookings:
+        if booking.status.lower() != 'pending':
+            continue
+        trek = treks.get(booking.trek_id)
+        if not trek or trek.available_slots >= trek.total_slots:
+            return False
+        booking.status = 'cancelled'
+        trek.available_slots += 1
+        db.session.add(OutboxEvent(
+            id=uuid.uuid4().hex,
+            event_type='send_booking_cancellation_email',
+            payload={
+                'args': [
+                    user.email,
+                    user.fullname,
+                    booking.id,
+                    trek.trek_name,
+                    trek.location,
+                    trek.start_date.isoformat(),
+                ],
+                'request_id': current_request_id.get(),
+                'user_id': current_user_id.get(),
+            },
+        ))
+    return True
+
+
+def _load_public_statistics():
     today = datetime.utcnow().date()
     month = today.replace(day=1)
     months = []
@@ -93,6 +151,15 @@ def get_public_statistics():
     }
 
 
+def get_public_statistics():
+    return GetOrSetJSON(
+        'public:statistics',
+        _load_public_statistics,
+        60,
+        Config.CACHE_TTL_JITTER,
+    )
+
+
 def _serialize_user_record(user):
     return {
         "id": user.id,
@@ -125,24 +192,19 @@ def _serialize_trek_record(trek):
     }
 
 def get_admin_dashboard_data():
-    cached_data = Get(DASHBOARD_CACHE_KEY)
-    if cached_data:
-        try:
-            return json.loads(cached_data)
-        except (TypeError, json.JSONDecodeError):
-            Delete(DASHBOARD_CACHE_KEY)
-
-    dashboard_data = {
-        "message": "Admin dashboard data retrieved successfully",
-        "status_code": 200,
-        "total_treks": Trek.query.filter_by(is_deleted=False).count(),
-        "total_users": User.query.filter_by(role='trekker', is_deleted=False).count(),
-        "total_staff": User.query.filter_by(role='staff', is_deleted=False).count(),
-        "total_bookings": Booking.query.filter_by(is_deleted=False).count()
-    }
-
-    Add(DASHBOARD_CACHE_KEY, json.dumps(dashboard_data), Config.ADMIN_DASHBOARD_TTL)
-    return dashboard_data
+    return GetOrSetJSON(
+        DASHBOARD_CACHE_KEY,
+        lambda: {
+            "message": "Admin dashboard data retrieved successfully",
+            "status_code": 200,
+            "total_treks": Trek.query.filter_by(is_deleted=False).count(),
+            "total_users": User.query.filter_by(role='trekker', is_deleted=False).count(),
+            "total_staff": User.query.filter_by(role='staff', is_deleted=False).count(),
+            "total_bookings": Booking.query.filter_by(is_deleted=False).count(),
+        },
+        Config.ADMIN_DASHBOARD_TTL,
+        Config.CACHE_TTL_JITTER,
+    )
 
 
 # User
@@ -156,14 +218,16 @@ def Add_user(data):
         _invalidate_admin_caches()
         result['message'] = "User added successfully"
         return result
-    except Exception as e:
+    except Exception:
+        db.session.rollback()
+        logger.exception('Admin user creation failed')
         return {
-            "message": f"An error occurred while adding the user: {str(e)}",
+            "message": "Unable to add user right now.",
             "status_code": 500
         }
 
 def Update_user(user_id, data):
-    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False).first()
     if not user:
         return {"message": "User not found", "status_code": 404}
     if user.role == 'admin':
@@ -211,6 +275,13 @@ def Update_user(user_id, data):
             "message": "Username, email, or contact number already exists",
             "status_code": 409
         }
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "User changed concurrently; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('User update failed for user %s', user_id)
+        return {"message": "Unable to update user right now.", "status_code": 503}
 
     _invalidate_admin_caches()
     return {
@@ -221,23 +292,24 @@ def Update_user(user_id, data):
     }
 
 def delete_user(user_id):
-    user = User.query.filter_by(id=user_id, is_deleted=False, role='trekker').first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False, role='trekker').first()
     if not user:
         return {"message": "User not found", "status_code": 404}
-    bookings = Booking.query.filter_by(user_id=user_id, is_deleted=False).all()
+    bookings, treks = _lock_user_bookings_and_treks(user_id)
     if any(booking.status.lower() == 'confirmed' for booking in bookings):
         return {"message": "Cannot delete user with existing bookings", "status_code": 400}
-    for booking in bookings:
-        if booking.status.lower() == 'pending':
-            booking.status = 'cancelled'
-            trek = Trek.query.filter_by(id=booking.trek_id).first()
-            if trek:
-                trek.available_slots = min(trek.available_slots + 1, trek.total_slots)
+    if not _cancel_pending_bookings(user, bookings, treks):
+        db.session.rollback()
+        return {"message": "Booking inventory is inconsistent; user deletion was cancelled", "status_code": 409}
     user.is_deleted = True
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "User or booking changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('User deletion failed for user %s', user_id)
         return {"message": "User deletion failed", "status_code": 500}
     _invalidate_admin_caches()
     return {
@@ -258,23 +330,19 @@ def get_user(user_id=None):
             "status_code" : 200,
             "user" : _serialize_user_record(user)
         }
-    cached_data = Get(GET_ALL_USERS)
-    if cached_data:
-        try:
-            return json.loads(cached_data)
-        except (TypeError, json.JSONDecodeError):
-            Delete(GET_ALL_USERS)
-    
-    users = User.query.filter_by(role='trekker', is_deleted=False).all()
-
-    all_user_data = {
-        "message" : "All user reterived successfully",
-        "status_code" : 200,
-        "all_users" : [_serialize_user_record(user) for user in users]
-    }
-
-    Add(GET_ALL_USERS, json.dumps(all_user_data), Config.ALL_USER_TTL)
-    return all_user_data
+    return GetOrSetJSON(
+        GET_ALL_USERS,
+        lambda: {
+            "message": "All users retrieved successfully",
+            "status_code": 200,
+            "all_users": [
+                _serialize_user_record(user)
+                for user in User.query.filter_by(role='trekker', is_deleted=False).all()
+            ],
+        },
+        Config.ALL_USER_TTL,
+        Config.CACHE_TTL_JITTER,
+    )
 
 
 # Staff
@@ -283,20 +351,24 @@ def Add_staff(data):
     try:
         staff_data = dict(data)
         staff_data['role'] = 'staff'
-        result = register_user(staff_data, allow_staff=True)
+        result = register_user(staff_data, allow_staff=True, commit=False)
         if result.get('status_code', 500) < 400:
             staff = User.query.filter_by(id=result.get('user_id'), role='staff').first()
-            if staff:
-                staff.is_active = True
-                if not staff.staff_profile:
-                    staff.staff_profile = StaffProfile()
-                db.session.commit()
-                _invalidate_admin_caches()
+            if not staff:
+                db.session.rollback()
+                return {"message": "Unable to complete staff creation", "status_code": 500}
+            staff.is_active = True
+            if not staff.staff_profile:
+                staff.staff_profile = StaffProfile()
+            db.session.commit()
+            _invalidate_admin_caches()
             result['message'] = "Staff added successfully"
         return result
-    except Exception as e:
+    except Exception:
+        db.session.rollback()
+        logger.exception('Admin staff creation failed')
         return {
-            "message": f"An error occurred while adding the staff: {str(e)}",
+            "message": "Unable to add staff right now.",
             "status_code": 500
         }
 
@@ -312,10 +384,13 @@ def update_staff(user_id, data):
     return result
     
 def delete_staff(staff_id):
-    staff = User.query.filter_by(id=staff_id, role='staff', is_deleted=False).first()
+    staff = User.query.with_for_update().filter_by(id=staff_id, role='staff', is_deleted=False).first()
     if not staff:
         return {"message": "Staff not found", "status_code": 404}
-    assigned_treks = Trek.query.filter_by(assigned_staff_id=staff_id, is_deleted=False).all()
+    assigned_treks = Trek.query.filter_by(
+        assigned_staff_id=staff_id,
+        is_deleted=False,
+    ).order_by(Trek.id).with_for_update().all()
     if any(trek.status == 'approved' and trek.activity_status == 'open' for trek in assigned_treks):
         return {"message": "Staff is assigned to an active trek", "status_code": 400}
     for trek in assigned_treks:
@@ -324,8 +399,12 @@ def delete_staff(staff_id):
     staff.is_active = False
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Staff or trek changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Staff deletion failed for staff %s', staff_id)
         return {"message": "Staff deletion failed", "status_code": 500}
     _invalidate_admin_caches()
     return {"message": "Staff deleted successfully", "status_code": 200}
@@ -343,34 +422,26 @@ def get_staff(user_id=None):
             "status_code" : 200,
             "staff" : _serialize_user_record(staff)
         }
-    cached_data = Get(GET_ALL_STAFF)
-    if cached_data:
-        try:
-            return json.loads(cached_data)
-        except (TypeError, json.JSONDecodeError):
-            Delete(GET_ALL_STAFF)
-    all_staff = User.query.filter_by(role='staff', is_deleted=False).all()
-    if not all_staff:
+    def load_staff():
+        all_staff = User.query.filter_by(role='staff', is_deleted=False).all()
+        if not all_staff:
+            return {"message": "Staffs not found!", "status_code": 404}
         return {
-            "message" : "Staffs not found!",
-            "status_code" : 404
+            "message": "All staff retrieved successfully",
+            "status_code": 200,
+            "all_staff": [_serialize_user_record(staff) for staff in all_staff],
         }
-    all_staff_data = {
-        "message" :"All staff reterived sucessfully",
-        "status_code" : 200,
-        "all_staff" : [_serialize_user_record(staff) for staff in all_staff]
-    }
 
-    Add(GET_ALL_STAFF, json.dumps(all_staff_data), Config.ALL_STAFF_TTL)
-    return all_staff_data
+    return GetOrSetJSON(
+        GET_ALL_STAFF,
+        load_staff,
+        Config.ALL_STAFF_TTL,
+        Config.CACHE_TTL_JITTER,
+    )
 
 def assign_staff(trek_id, staff_id):
     try:
-        trek = Trek.query.filter_by(id=trek_id, is_deleted=False).first()
-        if not trek:
-            return {"message": "Trek not found", "status_code": 404}
-
-        staff = User.query.filter_by(id=staff_id, role='staff', is_deleted=False).first()
+        staff = User.query.with_for_update().filter_by(id=staff_id, role='staff', is_deleted=False).first()
         if not staff:
             return {"message": "Staff member not found", "status_code": 404}
 
@@ -379,6 +450,10 @@ def assign_staff(trek_id, staff_id):
 
         if not staff.is_active:
             return {"message": "Staff is not active", "status_code": 400}
+
+        trek = Trek.query.with_for_update().filter_by(id=trek_id, is_deleted=False).first()
+        if not trek:
+            return {"message": "Trek not found", "status_code": 404}
 
         if trek.assigned_staff_id and trek.assigned_staff_id != staff_id:
             return {"message": "Another staff is already assigned", "status_code": 400}
@@ -395,13 +470,14 @@ def assign_staff(trek_id, staff_id):
             "trek_id": trek.id,
             "staff_id": staff.id
         }
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return {"message": f"Error assigning staff: {str(e)}", "status_code": 500}
+        logger.exception('Staff assignment failed for trek %s', trek_id)
+        return {"message": "Unable to assign staff right now.", "status_code": 503}
 
 def unassign_staff(trek_id):
     try:
-        trek = Trek.query.filter_by(id=trek_id, is_deleted=False).first()
+        trek = Trek.query.with_for_update().filter_by(id=trek_id, is_deleted=False).first()
         if not trek:
             return {"message": "Trek not found", "status_code": 404}
         if trek.assigned_staff_id is None:
@@ -411,12 +487,13 @@ def unassign_staff(trek_id):
         db.session.commit()
         _invalidate_admin_caches()
         return {"message": "Staff assignment removed successfully", "status_code": 200}
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return {"message": f"Error removing staff assignment: {str(e)}", "status_code": 500}
+        logger.exception('Staff unassignment failed for trek %s', trek_id)
+        return {"message": "Unable to remove staff assignment right now.", "status_code": 503}
 
 def approve_staff(staff_id):
-    staff = User.query.filter_by(id=staff_id, role='staff', is_deleted=False).first()
+    staff = User.query.with_for_update().filter_by(id=staff_id, role='staff', is_deleted=False).first()
     if not staff:
         return {"message": "Staff registration request not found", "status_code": 404}
     if staff.is_blacklist:
@@ -426,8 +503,12 @@ def approve_staff(staff_id):
     staff.is_active = True
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Staff changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Staff approval failed for staff %s', staff_id)
         return {"message": "Staff approval failed", "status_code": 500}
     _invalidate_admin_caches()
     return {"message": "Staff registration approved", "status_code": 200, "staff_id": staff.id}
@@ -479,31 +560,28 @@ def search_admin_entities(query, entity_type=None):
 
 # Trek
 def get_all_treks():
-    cached_data = Get(GET_ALL_TREK)
-    if cached_data:
-        try:
-            return json.loads(cached_data)
-        except (TypeError, json.JSONDecodeError):
-            Delete(GET_ALL_TREK)
     try:
-        treks = Trek.query.filter_by(is_deleted=False).order_by(Trek.id).all()
-        if not treks:
+        def load_treks():
+            treks = Trek.query.filter_by(is_deleted=False).order_by(Trek.id).all()
+            if not treks:
+                return {"message": "Treks not found!", "status_code": 404}
             return {
-                "message" : "Treks not found!",
-                "status_code" : 404
+                "message": "Treks fetched successfully",
+                "status_code": 200,
+                "total": len(treks),
+                "treks": [_serialize_trek_record(trek) for trek in treks],
             }
-        
-        all_trek_data = {
-            "message": "Treks fetched successfully",
-            "status_code": 200,
-            "total": len(treks),
-            "treks": [_serialize_trek_record(trek) for trek in treks]
-        }
-        Add(GET_ALL_TREK, json.dumps(all_trek_data), Config.ALL_TREK_TTL)
-        return all_trek_data
-    except Exception as e:
+
+        return GetOrSetJSON(
+            GET_ALL_TREK,
+            load_treks,
+            Config.ALL_TREK_TTL,
+            Config.CACHE_TTL_JITTER,
+        )
+    except Exception:
+        logger.exception('Admin trek query failed')
         return {
-            "message": f"Error fetching treks: {str(e)}",
+            "message": "Unable to fetch treks right now.",
             "status_code": 500
         }
 
@@ -564,14 +642,18 @@ def add_trek(body):
         _invalidate_admin_caches()
 
         return {"message": "Trek added successfully", "status_code": 201, "trek_id": new_trek.id}
-    except Exception as e:
+    except IntegrityError:
         db.session.rollback()
-        return {"message": f"Error adding trek: {str(e)}", "status_code": 500}
+        return {"message": "A trek with this name already exists", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Trek creation failed')
+        return {"message": "Unable to add trek right now.", "status_code": 503}
 
 def edit_trek(trek_id, body):
     """Edit an existing trek"""
     try:
-        trek = Trek.query.filter_by(id=trek_id, is_deleted=False).first()
+        trek = Trek.query.with_for_update().filter_by(id=trek_id, is_deleted=False).first()
         if not trek:
             return {"message": "Trek not found", "status_code": 404}
 
@@ -606,6 +688,8 @@ def edit_trek(trek_id, body):
                 total_slots = int(body['total_slots'])
             except (TypeError, ValueError):
                 return {"message": "total_slots must be an integer", "status_code": 400}
+            if total_slots <= 0:
+                return {"message": "total_slots must be positive", "status_code": 400}
             occupied_slots = Booking.query.filter(
                 Booking.trek_id == trek.id,
                 Booking.is_deleted.is_(False),
@@ -619,13 +703,20 @@ def edit_trek(trek_id, body):
         db.session.commit()
         _invalidate_admin_caches()
         return {"message": "Trek updated successfully", "status_code": 200, "trek_id": trek.id}
-    except Exception as e:
+    except IntegrityError:
         db.session.rollback()
-        return {"message": f"Error updating trek: {str(e)}", "status_code": 500}
+        return {"message": "A trek with this name already exists", "status_code": 409}
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Trek changed concurrently; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Trek update failed for trek %s', trek_id)
+        return {"message": "Unable to update trek right now.", "status_code": 503}
 
 def delete_trek(trek_id):
     try:
-        trek = Trek.query.filter_by(id=trek_id, is_deleted=False).first()
+        trek = Trek.query.with_for_update().filter_by(id=trek_id, is_deleted=False).first()
         if not trek:
             return {
                 "message": "Trek not found",
@@ -651,15 +742,16 @@ def delete_trek(trek_id):
             "message": "Trek deleted successfully",
             "status_code": 200
         }
-    except Exception as e:
+    except Exception:
         db.session.rollback()
+        logger.exception('Trek deletion failed for trek %s', trek_id)
         return {
-            "message": f"Error deleting trek: {str(e)}",
+            "message": "Unable to delete trek right now.",
             "status_code": 500
         }
 
 def approve_trek(trek_id):
-    trek = Trek.query.filter_by(id=trek_id, status='pending', is_deleted=False).first()
+    trek = Trek.query.with_for_update().filter_by(id=trek_id, status='pending', is_deleted=False).first()
     if not trek:
         return {"message": "Pending trek not found", "status_code": 404}
     if trek.end_date <= trek.start_date or not 1 <= trek.duration_days <= 365:
@@ -670,8 +762,12 @@ def approve_trek(trek_id):
     trek.activity_status = 'open'
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Trek changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Trek approval failed for trek %s', trek_id)
         return {"message": "Trek approval failed", "status_code": 500}
     _invalidate_admin_caches()
     return {"message": "Trek approved successfully", "status_code": 200}
@@ -703,7 +799,7 @@ def view_all_bookings():
     }
 
 def blacklist_user(user_id):
-    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False).first()
     if not user:
         return {
             "message" : "User is not found!",
@@ -717,17 +813,17 @@ def blacklist_user(user_id):
             "status_code" : 200
         }
     if user.role == 'trekker':
-        bookings = Booking.query.filter_by(user_id=user_id, is_deleted=False).all()
-        if any(booking.status == 'confirmed' for booking in bookings):
+        bookings, treks = _lock_user_bookings_and_treks(user_id)
+        if any(booking.status.lower() == 'confirmed' for booking in bookings):
             return {"message": "User has confirmed bookings and cannot be blacklisted", "status_code": 400}
-        for booking in bookings:
-            if booking.status == 'pending':
-                booking.status = 'cancelled'
-                trek = Trek.query.filter_by(id=booking.trek_id).first()
-                if trek:
-                    trek.available_slots = min(trek.available_slots + 1, trek.total_slots)
+        if not _cancel_pending_bookings(user, bookings, treks):
+            db.session.rollback()
+            return {"message": "Booking inventory is inconsistent; blacklisting was cancelled", "status_code": 409}
     elif user.role == 'staff':
-        assigned_treks = Trek.query.filter_by(assigned_staff_id=user_id, is_deleted=False).all()
+        assigned_treks = Trek.query.filter_by(
+            assigned_staff_id=user_id,
+            is_deleted=False,
+        ).order_by(Trek.id).with_for_update().all()
         if any(trek.status == 'approved' and trek.activity_status == 'open' for trek in assigned_treks):
             return {"message": "Staff is assigned to an active trek", "status_code": 400}
         for trek in assigned_treks:
@@ -736,8 +832,12 @@ def blacklist_user(user_id):
     user.is_active = False
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Account changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Account blacklisting failed for user %s', user_id)
         return {"message": "User blacklisting failed", "status_code": 500}
     _invalidate_admin_caches()
     return {
@@ -747,7 +847,7 @@ def blacklist_user(user_id):
 
 
 def unblacklist_user(user_id):
-    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False).first()
     if not user:
         return {"message": "User not found", "status_code": 404}
     if user.role not in ('trekker', 'staff'):
@@ -759,31 +859,35 @@ def unblacklist_user(user_id):
     user.is_active = True
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Account changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Account unblacklisting failed for user %s', user_id)
         return {"message": "Unable to remove user from the blacklist", "status_code": 500}
     _invalidate_admin_caches()
     return {"message": "User removed from the blacklist and activated", "status_code": 200}
 
 
 def deactivate_user(user_id):
-    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False).first()
     if not user:
         return {"message": "User not found", "status_code": 404}
     if user.role == 'admin':
         return {"message": "The pre-existing admin account cannot be deactivated", "status_code": 403}
     if user.role == 'trekker':
-        bookings = Booking.query.filter_by(user_id=user_id, is_deleted=False).all()
-        if any(booking.status == 'confirmed' for booking in bookings):
+        bookings, treks = _lock_user_bookings_and_treks(user_id)
+        if any(booking.status.lower() == 'confirmed' for booking in bookings):
             return {"message": "Cannot deactivate a user with confirmed bookings", "status_code": 400}
-        for booking in bookings:
-            if booking.status == 'pending':
-                booking.status = 'cancelled'
-                trek = Trek.query.filter_by(id=booking.trek_id).first()
-                if trek:
-                    trek.available_slots = min(trek.available_slots + 1, trek.total_slots)
+        if not _cancel_pending_bookings(user, bookings, treks):
+            db.session.rollback()
+            return {"message": "Booking inventory is inconsistent; deactivation was cancelled", "status_code": 409}
     elif user.role == 'staff':
-        assigned_treks = Trek.query.filter_by(assigned_staff_id=user_id, is_deleted=False).all()
+        assigned_treks = Trek.query.filter_by(
+            assigned_staff_id=user_id,
+            is_deleted=False,
+        ).order_by(Trek.id).with_for_update().all()
         if any(trek.status == 'approved' and trek.activity_status == 'open' for trek in assigned_treks):
             return {"message": "Cannot deactivate staff assigned to an active trek", "status_code": 400}
         for trek in assigned_treks:
@@ -791,8 +895,12 @@ def deactivate_user(user_id):
     user.is_active = False
     try:
         db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Account changed concurrently; refresh and retry", "status_code": 409}
     except Exception:
         db.session.rollback()
+        logger.exception('Account deactivation failed for user %s', user_id)
         return {"message": "Account deactivation failed", "status_code": 500}
     _invalidate_admin_caches()
     return {
@@ -801,7 +909,7 @@ def deactivate_user(user_id):
     }
 
 def activate_user(user_id):
-    user = User.query.filter_by(id=user_id, is_deleted=False).first()
+    user = User.query.with_for_update().filter_by(id=user_id, is_deleted=False).first()
     if not user:
         return {"message": "User not found", "status_code": 404}
     if user.role == 'admin':
@@ -811,7 +919,15 @@ def activate_user(user_id):
     if user.is_blacklist:
         return {"message": "Blacklisted user cannot be activated", "status_code": 400}
     user.is_active = True
-    db.session.commit()
+    try:
+        db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Account changed concurrently; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Account activation failed for user %s', user_id)
+        return {"message": "Unable to activate account right now", "status_code": 503}
     _invalidate_admin_caches()
     return {
         "message" : "User is activated successfully",
@@ -819,20 +935,51 @@ def activate_user(user_id):
     }
 
 def cancel_booking(id):
-    booking = Booking.query.filter_by(id=id, is_deleted=False).first()
-    if not booking:
+    booking_ref = Booking.query.filter_by(id=id, is_deleted=False).first()
+    if not booking_ref:
         return {"message": "Booking not found", "status_code": 404}
-    if booking.status == 'confirmed':
-        return {"message": "Confirmed bookings cannot be cancelled here", "status_code": 400}
-    if booking.status == 'cancelled':
-        return {"message": "Booking is already cancelled", "status_code": 200}
-    booking.status = 'cancelled'
-    trek = Trek.query.filter_by(id=booking.trek_id).first()
-    if trek:
-        trek.available_slots = min(trek.available_slots + 1, trek.total_slots)
-    db.session.commit()
-    Delete('user:available_treks')
-    return {
-        "message" : "Booking cancelled successfully",
-        "status_code" : 200
-    }
+    try:
+        trek = Trek.query.with_for_update().filter_by(id=booking_ref.trek_id).first()
+        booking = Booking.query.with_for_update().filter_by(id=id, is_deleted=False).first()
+        if not booking:
+            return {"message": "Booking not found", "status_code": 404}
+        if booking.status.lower() == 'confirmed':
+            return {"message": "Confirmed bookings cannot be cancelled here", "status_code": 400}
+        if booking.status.lower() == 'cancelled':
+            return {"message": "Booking is already cancelled", "status_code": 200}
+        if booking.status.lower() != 'pending' or not trek:
+            return {"message": "Booking cannot be cancelled", "status_code": 409}
+        if trek.available_slots >= trek.total_slots:
+            db.session.rollback()
+            return {"message": "Trek inventory is inconsistent; cancellation was rejected", "status_code": 409}
+
+        booking.status = 'cancelled'
+        trek.available_slots += 1
+        booking_user = User.query.filter_by(id=booking.user_id).first()
+        if booking_user:
+            db.session.add(OutboxEvent(
+                id=uuid.uuid4().hex,
+                event_type='send_booking_cancellation_email',
+                payload={
+                    'args': [
+                        booking_user.email,
+                        booking_user.fullname,
+                        booking.id,
+                        trek.trek_name,
+                        trek.location,
+                        trek.start_date.isoformat(),
+                    ],
+                    'request_id': current_request_id.get(),
+                    'user_id': current_user_id.get(),
+                },
+            ))
+        db.session.commit()
+    except StaleDataError:
+        db.session.rollback()
+        return {"message": "Booking changed concurrently; refresh and retry", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('Admin booking cancellation failed for booking %s', id)
+        return {"message": "Unable to cancel booking right now", "status_code": 503}
+    DeleteCache('user:available_treks')
+    return {"message": "Booking cancelled successfully", "status_code": 200}

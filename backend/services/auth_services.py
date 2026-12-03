@@ -1,5 +1,7 @@
 import time
 import uuid
+import logging
+import re
 
 from flask_jwt_extended import create_access_token, create_refresh_token
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -10,9 +12,15 @@ from utils.supportors import generate_OTP
 from sys_cache.redis import (
     Add,
     Delete,
-    Get
+    Get,
+    GetStrict,
+    Consume,
+    SetIfAbsent,
+    Take,
 )
 from config.config import Config
+
+logger = logging.getLogger(__name__)
 
 def serialize_user(user):
     return {
@@ -26,9 +34,21 @@ def serialize_user(user):
 
 
 # User
-def register_user(data, allow_staff=False):
+def register_user(data, allow_staff=False, commit=True):
+    if not isinstance(data, dict):
+        return {"message": "A registration object is required.", "status_code": 400}
+    data = dict(data)
+    for field in ('username', 'fullname', 'email', 'password', 'contact_no'):
+        if data.get(field) is None:
+            return {
+                "message": "Missing required registration fields.",
+                "status_code": 400,
+            }
+        data[field] = str(data[field]).strip()
+
+    data['role'] = str(data.get('role') or '').strip().lower()
     allowed_roles = ['trekker', 'staff'] if allow_staff else ['trekker']
-    if data['role'].lower() not in allowed_roles:
+    if data['role'] not in allowed_roles:
         return {
             "message": "Only trekkers can self-register.",
             "status_code": 400
@@ -38,61 +58,67 @@ def register_user(data, allow_staff=False):
             "message": "Password must contain at least 8 characters.",
             "status_code": 400
         }
-    if not data.get('username') or not data.get('fullname') or not data.get('email') or not data.get('password') or not data.get('contact_no'):
+    if not data['username'] or not data['fullname'] or not data['email'] or not data['contact_no']:
         return {
             "message": "Missing required fields. Please provide username, fullname, email, password, and contact_no.",
             "status_code": 400
         }
-    is_existing_user = User.query.filter((User.username == data['username']) | (User.email == data['email']) | (User.contact_no == data['contact_no'])).first()
+    data['email'] = data['email'].strip().lower()
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', data['email']):
+        return {"message": "Invalid email format.", "status_code": 400}
+    if not re.fullmatch(r'\+?[0-9]{7,15}', data['contact_no']):
+        return {"message": "Invalid contact number.", "status_code": 400}
+    is_existing_user = User.query.filter(
+        (User.username == data['username'])
+        | (User.email == data['email'])
+        | (User.contact_no == data['contact_no'])
+    ).first()
     if is_existing_user:
         return {
             "message": "User already exists.",
-            "status_code": 400
+            "status_code": 409
         }
-        
+
     hashed_password = generate_password_hash(data['password'])
-    if data.get('role') != "staff":
-        new_user = User(
-            username=data['username'],
-            fullname=data['fullname'],
-            email=data['email'],
-            contact_no=data['contact_no'],
-            password=hashed_password, 
-            role=data.get('role'),
-            is_active=True
-        )
-        db.session.add(new_user)
-        db.session.commit()
-        return {
-            "message": "registration has been successful",
-            "status_code": 200,
-            "user_id": new_user.id
-        }
-    else:
-        new_user = User(
-            username=data['username'],
-            fullname=data['fullname'],
-            email=data['email'],
-            contact_no=data['contact_no'],
-            password=hashed_password, 
-            role=data.get('role'),
-            is_active=False
-        )
-        db.session.add(new_user)
-        db.session.commit()
-        return {
-            "message": "registration has been successful, Needs admin approval",
-            "status_code": 200,
-            "user_id": new_user.id
-        }
-    
+    new_user = User(
+        username=data['username'],
+        fullname=data['fullname'],
+        email=data['email'],
+        contact_no=data['contact_no'],
+        password=hashed_password,
+        role=data['role'].lower(),
+        is_active=data['role'].lower() != 'staff',
+    )
+    db.session.add(new_user)
+    try:
+        db.session.flush()
+        if commit:
+            db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return {"message": "Username, email, or contact number already exists.", "status_code": 409}
+    except Exception:
+        db.session.rollback()
+        logger.exception('User registration persistence failed')
+        return {"message": "Unable to register right now.", "status_code": 500}
+
+    return {
+        "message": (
+            "registration has been successful, Needs admin approval"
+            if new_user.role == 'staff'
+            else "registration has been successful"
+        ),
+        "status_code": 201,
+        "user_id": new_user.id,
+    }
 
 def login_user(data):
-    user = User.query.filter_by(email=data['email'], is_deleted=False).first()
+    email = str(data.get('email', '')).strip().lower()
+    user = User.query.filter_by(email=email, is_deleted=False).first()
     if not user or not check_password_hash(user.password, data['password']):
         raise ValueError('Invalid email or password')
     if user.is_blacklist or not user.is_active:
-        raise ValueError('Account is unavailable')
+        raise ValueError('Invalid email or password')
     access_token = create_access_token(identity=str(user.id))
     refresh_token = create_refresh_token(identity=str(user.id))
     return user, access_token, refresh_token
@@ -104,9 +130,14 @@ def forget_password(data):
     if not user:
         raise ValueError('Email not found')
 
-    otp = generate_OTP()
-    key = f'password_reset:{otp}'
-    if not Add(key, str(user.id), Config.TTL):
+    for _ in range(5):
+        otp = generate_OTP()
+        stored = SetIfAbsent(f'password_reset:{otp}', str(user.id), Config.TTL)
+        if stored is None:
+            raise RuntimeError('Unable to create password reset request')
+        if stored:
+            break
+    else:
         raise RuntimeError('Unable to create password reset request')
     
     try:
@@ -132,16 +163,20 @@ def reset_password(data):
     if new_password != confirm_password:
         raise ValueError('Passwords do not match')
 
-    user_id = Get(f'password_reset:{otp}')
+    user_id = Take(f'password_reset:{otp}')
     if not user_id or not str(user_id).isdigit():
         raise ValueError('Invalid or expired OTP')
     
     user = User.query.filter_by(id=int(user_id), is_deleted=False).first()
     if not user:
         raise ValueError('Invalid password reset request')
-    Delete(f'password_reset:{otp}')
     user.password = generate_password_hash(new_password)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.exception('Password reset database update failed')
+        raise RuntimeError('Unable to reset password right now')
     return {'message': 'Password reset successfully'}
 
 def refresh_tokens(identity):
@@ -172,8 +207,23 @@ def revoke_token(token_claims):
     ttl = max(1, int(expires_at - time.time()))
     return Add(f'jwt:blocklist:{jti}', '1', ttl)
 
+
+def consume_refresh_token(token_claims):
+    jti = token_claims.get('jti')
+    expires_at = token_claims.get('exp')
+    if not jti or not expires_at:
+        return False
+    ttl = max(1, int(expires_at - time.time()))
+    return Consume(f'jwt:refresh-consumed:{jti}', ttl)
+
 def is_token_revoked(token_claims):
     jti = token_claims.get('jti')
-    return bool(jti and Get(f'jwt:blocklist:{jti}'))
+    if not jti:
+        return True
+    try:
+        return bool(GetStrict(f'jwt:blocklist:{jti}'))
+    except Exception:
+        logger.exception('Unable to verify JWT revocation state')
+        return True
 
 

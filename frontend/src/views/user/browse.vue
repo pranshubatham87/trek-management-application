@@ -32,10 +32,14 @@ function trekImage(trekId) {
 async function book(trekId) {
 	const trek = visibleTreks.value.find((item) => item.id === trekId)
   try {
-    await trekkerStore.bookTrek(trekId)
+	  const result = await trekkerStore.bookTrek(trekId)
     await router.push({
       name: 'trekker-dashboard',
-      query: { booking: 'success', trek: trek?.name || 'your trek' },
+	    query: {
+	      booking: 'success',
+	      trek: trek?.name || 'your trek',
+	      email: result.email_notification?.status,
+	    },
     })
   } catch {
     // The store exposes request errors.

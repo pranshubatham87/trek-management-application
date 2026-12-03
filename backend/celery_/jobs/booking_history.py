@@ -71,7 +71,13 @@ def _generate_user_booking_history(user_id, job_id):
     }
 
 
-@celery.task(name="generate_user_booking_history")
+@celery.task(
+    name="generate_user_booking_history",
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_jitter=True,
+    retry_kwargs={'max_retries': 3},
+)
 def generate_user_booking_history(user_id, job_id):
     try:
         return _generate_user_booking_history(user_id, job_id)

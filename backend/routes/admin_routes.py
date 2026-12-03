@@ -1,3 +1,5 @@
+import logging
+
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt_identity
 from utils.rbac import role_required
@@ -30,6 +32,7 @@ from services.admin_services import (
 )
 
 admin_bp = Blueprint('admin', __name__)
+logger = logging.getLogger(__name__)
 
 
 def _payload(required_fields=()):
@@ -67,11 +70,11 @@ def export_monthly_report():
 	task = generate_monthly_report.delay(int(get_jwt_identity()))
 	try:
 		result = task.get(timeout=120)
-	except Exception as exc:
+	except Exception:
+		logger.exception('Monthly report export failed for admin %s', get_jwt_identity())
 		return jsonify({
 			'message': 'Monthly report export failed',
 			'status_code': 500,
-			'error': str(exc),
 		}), 500
 
 	if result.get('status_code') != 200 or 'file_path' not in result:

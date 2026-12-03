@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 
@@ -19,9 +20,12 @@ from services.user_service import (
 )
 
 from utils.rbac import role_required
+from limiter import limiter
+from utils.telemetry import BOOKING_ATTEMPTS
 
 
 user_bp = Blueprint('user', __name__)
+logger = logging.getLogger(__name__)
 
 
 def _respond(result):
@@ -52,8 +56,20 @@ def available_treks():
 
 @user_bp.post('/treks/<int:trek_id>/book')
 @role_required('trekker')
+@limiter.limit('10 per minute')
 def book(trek_id):
-    return _respond(book_trek(_user_id(), trek_id))
+    idempotency_key = request.headers.get('Idempotency-Key')
+    if idempotency_key:
+        idempotency_key = idempotency_key.strip()
+        if not idempotency_key:
+            return jsonify(error='Idempotency-Key cannot be empty'), 400
+        if len(idempotency_key) > 255:
+            return jsonify(error='Idempotency-Key is too long'), 400
+    result = book_trek(_user_id(), trek_id, idempotency_key)
+    status = result.get('status_code', 200)
+    BOOKING_ATTEMPTS.labels('success' if status < 300 else 'conflict' if status == 409 else 'rejected' if status < 500 else 'error').inc()
+    logger.info('booking attempt', extra={'trek_id': trek_id, 'status_code': status})
+    return _respond(result)
 
 
 @user_bp.get('/bookings')
@@ -72,11 +88,12 @@ def export_booking_history():
     db.session.commit()
     try:
         generate_user_booking_history.delay(job.user_id, job.id)
-    except Exception as exc:
+    except Exception:
+        logger.exception('Unable to queue booking export for user %s', job.user_id)
         job.status = 'failed'
         job.error = 'Unable to queue booking history export'
         db.session.commit()
-        return jsonify(message=job.error, error=str(exc), status_code=503), 503
+        return jsonify(message=job.error, status_code=503), 503
 
     return jsonify(job_id=job.id, status=job.status, message='Booking history export queued'), 202
 

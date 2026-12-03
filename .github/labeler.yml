@@ -1,0 +1,28 @@
+backend:
+  - changed-files:
+      - any-glob-to-any-file: "backend/**"
+
+frontend:
+  - changed-files:
+      - any-glob-to-any-file: "frontend/**"
+
+infrastructure:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docker-compose.yml"
+          - "nginx/**"
+          - "prometheus/**"
+          - "grafana/**"
+          - "loki/**"
+          - "promtail/**"
+
+ci-cd:
+  - changed-files:
+      - any-glob-to-any-file: ".github/**"
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "backend/requirements.txt"
+          - "frontend/package.json"
+          - "frontend/package-lock.json"

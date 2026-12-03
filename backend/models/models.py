@@ -1,6 +1,6 @@
 from config.database import db
 from flask_login import UserMixin
-from sqlalchemy import DateTime, Integer, String, Date, Boolean, ForeignKey
+from sqlalchemy import DateTime, Integer, String, Date, Boolean, ForeignKey, CheckConstraint, Index, text
 from datetime import datetime
 
 class User(db.Model):
@@ -18,6 +18,9 @@ class User(db.Model):
     is_deleted = db.Column(Boolean, default=False, nullable=False)
     created_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    version_id = db.Column(Integer, nullable=False, default=1, server_default=text('1'))
+
+    __mapper_args__ = {'version_id_col': version_id}
 
     bookings = db.relationship(
         'Booking',
@@ -87,6 +90,21 @@ class Trek(db.Model):
     is_deleted = db.Column(Boolean, default=False, nullable=False)
     created_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    version_id = db.Column(Integer, nullable=False, default=1, server_default=text('1'))
+
+    __table_args__ = (
+        Index(
+            'ix_treks_browse',
+            'status',
+            'activity_status',
+            'is_deleted',
+            'start_date',
+        ),
+        CheckConstraint('available_slots >= 0', name='ck_treks_available_slots_nonnegative'),
+        CheckConstraint('total_slots >= available_slots', name='ck_treks_total_slots_gte_available'),
+        CheckConstraint('total_slots > 0', name='ck_treks_total_slots_positive'),
+    )
+    __mapper_args__ = {'version_id_col': version_id}
 
     assigned_staff = db.relationship(
         'User',
@@ -116,6 +134,21 @@ class Booking(db.Model):
     is_deleted = db.Column(Boolean, default=False, nullable=False)
     created_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    version_id = db.Column(Integer, nullable=False, default=1, server_default=text('1'))
+
+    __table_args__ = (
+        Index('ix_bookings_user_history', 'user_id', 'is_deleted', 'booking_date'),
+        Index('ix_bookings_trek_status', 'trek_id', 'is_deleted', 'status'),
+        Index(
+            'uq_active_booking_user_trek',
+            'user_id',
+            'trek_id',
+            unique=True,
+            postgresql_where=text("is_deleted = false AND lower(status) <> 'cancelled'"),
+            sqlite_where=text("is_deleted = 0 AND lower(status) <> 'cancelled'"),
+        ),
+    )
+    __mapper_args__ = {'version_id_col': version_id}
 
     user = db.relationship(
         'User',
@@ -130,4 +163,67 @@ class Booking(db.Model):
 
     def __repr__(self):
         return f"<Booking Slot: {self.slot_number}, UserID: {self.user_id}, TrekID: {self.trek_id}>"
+
+
+class IdempotencyRecord(db.Model):
+    __tablename__ = 'idempotency_records'
+
+    key = db.Column(String(255), primary_key=True)
+    scope = db.Column(String(100), nullable=False, index=True)
+    result_status = db.Column(Integer, nullable=False)
+    result_body = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Payment(db.Model):
+    __tablename__ = 'payments'
+
+    id = db.Column(Integer, autoincrement=True, primary_key=True)
+    booking_id = db.Column(Integer, ForeignKey('bookings.id'), nullable=False, unique=True)
+    provider_payment_id = db.Column(String(255), nullable=True, unique=True)
+    idempotency_key = db.Column(String(255), nullable=False, unique=True)
+    amount = db.Column(Integer, nullable=False)
+    currency = db.Column(String(10), nullable=False, default='INR')
+    status = db.Column(String(30), nullable=False, default='created')
+    provider_payload = db.Column(db.JSON, nullable=True)
+    created_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint('amount > 0', name='ck_payments_amount_positive'),
+        CheckConstraint(
+            "status IN ('created', 'pending', 'paid', 'failed', 'ambiguous')",
+            name='ck_payments_status_valid',
+        ),
+    )
+
+
+class ProcessedWebhook(db.Model):
+    __tablename__ = 'processed_webhooks'
+
+    event_id = db.Column(String(255), primary_key=True)
+    payment_id = db.Column(String(255), nullable=True, index=True)
+    received_at = db.Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class OutboxEvent(db.Model):
+    __tablename__ = 'outbox_events'
+
+    id = db.Column(String(36), primary_key=True)
+    event_type = db.Column(String(100), nullable=False)
+    payload = db.Column(db.JSON, nullable=False)
+    status = db.Column(String(20), nullable=False, default='pending', server_default=text("'pending'"), index=True)
+    attempts = db.Column(Integer, nullable=False, default=0, server_default=text('0'))
+    available_at = db.Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    created_at = db.Column(DateTime, nullable=False, default=datetime.utcnow)
+    dispatched_at = db.Column(DateTime, nullable=True)
+    last_error = db.Column(String(500), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'dispatched', 'dead_letter')",
+            name='ck_outbox_events_status_valid',
+        ),
+        CheckConstraint('attempts >= 0', name='ck_outbox_events_attempts_nonnegative'),
+    )
 

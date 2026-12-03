@@ -1,0 +1,13 @@
+# Default owner — required reviewer for every PR
+* @24F1000794
+
+# Backend
+/backend/ @24F1000794
+
+# Frontend
+/frontend/ @24F1000794
+
+# Infrastructure / deployment
+/docker-compose.yml @24F1000794
+/nginx/ @24F1000794
+/.github/ @24F1000794

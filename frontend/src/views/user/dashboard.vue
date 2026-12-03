@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useTrekkerStore } from '@/stores/trekker'
@@ -9,6 +9,8 @@ defineOptions({ name: 'TrekkerDashboard' })
 const authStore = useAuthStore()
 const trekkerStore = useTrekkerStore()
 const route = useRoute()
+const bookingNotice = ref('')
+const bookingNoticeError = ref(false)
 const bookedTrekName = computed(() => route.query.booking === 'success' ? route.query.trek : '')
 const activeBookings = computed(() => trekkerStore.bookings.filter((booking) => booking.status !== 'cancelled' && booking.trek_activity_status !== 'completed'))
 const featuredTreks = computed(() => trekkerStore.availableTreks.slice(0, 3))
@@ -24,7 +26,10 @@ onMounted(async () => {
 
 async function book(trekId) {
 	try {
-		await trekkerStore.bookTrek(trekId)
+		const result = await trekkerStore.bookTrek(trekId)
+		bookingNoticeError.value = result.email_notification?.status === 'failed'
+		bookingNotice.value = result.email_notification?.message
+			|| 'Booking successful. A confirmation email has been queued.'
 		await trekkerStore.loadBookings()
 	} catch {
 		// The store exposes the request error.
@@ -51,8 +56,11 @@ function trekImage(trekId) {
 		</div>
 
 		<div v-if="trekkerStore.error" class="alert alert-danger" role="alert">{{ trekkerStore.error }}</div>
+		<div v-if="bookingNotice" class="alert" :class="bookingNoticeError ? 'alert-warning' : 'alert-success'" role="status">{{ bookingNotice }}</div>
 		<div v-if="bookedTrekName" class="alert alert-success" role="status">
 			<strong>Booking successful.</strong> {{ bookedTrekName }} has been added to your bookings. You can review it below.
+			<div v-if="route.query.email === 'queued'">A confirmation email has been queued.</div>
+			<div v-else-if="route.query.email === 'failed'" class="mt-1">The booking succeeded, but its email notification could not be queued.</div>
 		</div>
 
 		<section class="mb-5" aria-labelledby="available-treks-heading">

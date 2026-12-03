@@ -5,9 +5,16 @@ from sqlalchemy.orm import joinedload
 
 from celery_.celery_config import celery
 from models.models import Booking, Trek, User
+from sys_cache.redis import Consume, Delete
 
 
-@celery.task(name="daily_trek_reminders")
+@celery.task(
+    name="daily_trek_reminders",
+    autoretry_for=(RuntimeError,),
+    retry_backoff=True,
+    retry_jitter=True,
+    retry_kwargs={'max_retries': 5},
+)
 def generate_daily_reminders():
     reminder_date = datetime.now(ZoneInfo('Asia/Kolkata')).date() + timedelta(days=1)
     bookings = (
@@ -30,14 +37,25 @@ def generate_daily_reminders():
 
     task_ids = []
     for booking in bookings:
-        task = send_trek_reminder.delay(
-            booking.user.email,
-            booking.user.fullname,
-            booking.trek.trek_name,
-            booking.trek.location,
-            booking.trek.start_date.isoformat(),
-            booking.trek.description,
-        )
+        delivery_key = f'daily-reminder:{reminder_date.isoformat()}:{booking.id}'
+        consumed = Consume(delivery_key, 48 * 3600)
+        if consumed is None:
+            raise RuntimeError('Reminder deduplication store is unavailable')
+        if not consumed:
+            continue
+        try:
+            task = send_trek_reminder.delay(
+                booking.user.email,
+                booking.user.fullname,
+                booking.trek.trek_name,
+                booking.trek.location,
+                booking.trek.start_date.isoformat(),
+                booking.trek.description,
+                delivery_key,
+            )
+        except Exception as exc:
+            Delete(delivery_key)
+            raise RuntimeError('Unable to queue trek reminder') from exc
         task_ids.append(task.id)
     return {'message': 'Daily trek reminders queued', 'reminders_queued': len(task_ids), 'task_ids': task_ids}
 

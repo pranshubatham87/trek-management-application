@@ -18,6 +18,11 @@ async function cancelBooking(bookingId) {
   try {
     const result = await trekkerStore.cancelBooking(bookingId)
     notice.value = result.message
+    if (result.email_notification?.status === 'failed') {
+      actionError.value = result.email_notification.message
+    } else if (result.email_notification?.status === 'queued') {
+      notice.value += ' Cancellation email queued.'
+    }
   } catch (error) {
     actionError.value = error.response?.data?.message || trekkerStore.error
   }

@@ -23,6 +23,8 @@ tests/
 __tests__/
 e2e/
 doc/
+!backend/tests/
+!backend/tests/**
 
 # Environment and local secrets
 .env
@@ -48,3 +50,14 @@ appendonly.aof
 .idea/
 .DS_Store
 Thumbs.db
+
+# pre-commit / detect-secrets
+.pre-commit-data/
+
+# Test / CI artefacts
+coverage.xml
+htmlcov/
+.coverage
+pip-audit.json
+npm-audit.json
+trivy-*.sarif

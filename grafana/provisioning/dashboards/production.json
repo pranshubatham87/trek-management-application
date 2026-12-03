@@ -1,0 +1,567 @@
+{
+  "uid": "trek-prod",
+  "title": "Trek Together Production",
+  "schemaVersion": 39,
+  "version": 4,
+  "refresh": "10s",
+  "time": { "from": "now-30m", "to": "now" },
+  "editable": true,
+  "tags": ["trek", "production"],
+  "templating": {
+    "list": [
+      {
+        "name": "user_id",
+        "label": "User ID",
+        "type": "textbox",
+        "query": ".+",
+        "current": { "text": ".+", "value": ".+" },
+        "description": "Numeric user id from logs, or regex. '.+' = any authenticated user"
+      }
+    ]
+  },
+  "links": [
+    { "title": "Jaeger traces", "type": "link", "url": "http://localhost:16686", "targetBlank": true }
+  ],
+  "panels": [
+
+    { "id": 1, "type": "row", "title": "Golden signals", "collapsed": false, "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 } },
+
+    {
+      "id": 2, "type": "stat", "title": "Backends up",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "count(up{job=\"trekking-backends\"} == 1)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 3, "type": "stat", "title": "Requests / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{endpoint!=\"unmatched\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 4, "type": "stat", "title": "5xx error rate",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_requests_total[5m])),1e-9)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.01 }, { "color": "red", "value": 0.05 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 5, "type": "stat", "title": "p95 latency",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "red", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 6, "type": "stat", "title": "In flight",
+      "description": "Requests being processed right now",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(http_requests_in_flight)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 20 }, { "color": "red", "value": 50 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 7, "type": "stat", "title": "Rate limited / sec",
+      "description": "429 responses from Flask-Limiter",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{status=\"429\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "red", "value": 2 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+
+    { "id": 8, "type": "row", "title": "Traffic and latency", "collapsed": false, "gridPos": { "x": 0, "y": 5, "w": 24, "h": 1 } },
+
+    {
+      "id": 9, "type": "timeseries", "title": "Requests by status class",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (class) (label_replace(rate(http_requests_total[1m]), \"class\", \"${1}xx\", \"status\", \"(.)..\"))", "legendFormat": "{{class}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 15, "stacking": { "mode": "normal" } } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 10, "type": "timeseries", "title": "Latency percentiles",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "histogram_quantile(0.5,  sum by (le) (rate(http_request_duration_seconds_bucket[1m])))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[1m])))", "legendFormat": "p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[1m])))", "legendFormat": "p99", "refId": "C" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "Throughput by endpoint (top 10)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 14, "w": 12, "h": 8 },
+      "targets": [{ "expr": "topk(10, sum by (endpoint) (rate(http_requests_total[1m])))", "legendFormat": "{{endpoint}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "p95 latency by endpoint (top 10)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 14, "w": 12, "h": 8 },
+      "targets": [{ "expr": "topk(10, histogram_quantile(0.95, sum by (le, endpoint) (rate(http_request_duration_seconds_bucket[5m]))))", "legendFormat": "{{endpoint}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "Errors by endpoint (4xx / 5xx)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 22, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (endpoint, status) (rate(http_requests_total{status=~\"[45]..\"}[1m]))", "legendFormat": "{{endpoint}} {{status}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 14, "type": "timeseries", "title": "Per-instance request rate",
+      "description": "Shows whether nginx balances load across backend-1 and backend-2",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 22, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (instance) (rate(http_requests_total[1m]))", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    { "id": 20, "type": "row", "title": "Process & Resources", "collapsed": false, "gridPos": { "x": 0, "y": 30, "w": 24, "h": 1 } },
+
+    {
+      "id": 21, "type": "stat", "title": "CPU usage (peak instance)",
+      "description": "rate(process_cpu_seconds_total[1m]) × 100 — highest of the two backend workers",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 31, "w": 6, "h": 4 },
+      "targets": [{ "expr": "max(rate(process_cpu_seconds_total{job=\"trekking-backends\"}[1m])) * 100", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 70 }, { "color": "red", "value": 90 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 22, "type": "stat", "title": "Memory RSS (peak)",
+      "description": "Resident set size — highest worker. OOM risk if approaching container mem_limit.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 6, "y": 31, "w": 6, "h": 4 },
+      "targets": [{ "expr": "max(process_resident_memory_bytes{job=\"trekking-backends\"})", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 300000000 }, { "color": "red", "value": 450000000 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 23, "type": "stat", "title": "Open file descriptors",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 31, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(process_open_fds{job=\"trekking-backends\"})", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 500 }, { "color": "red", "value": 900 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 24, "type": "stat", "title": "GC objects / sec (all generations)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 18, "y": 31, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(rate(python_gc_objects_collected_total{job=\"trekking-backends\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+
+    {
+      "id": 25, "type": "timeseries", "title": "CPU % per backend instance",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 35, "w": 12, "h": 8 },
+      "targets": [{ "expr": "rate(process_cpu_seconds_total{job=\"trekking-backends\"}[1m]) * 100", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "custom": { "lineWidth": 1, "fillOpacity": 15 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 26, "type": "timeseries", "title": "Memory RSS per backend instance",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 35, "w": 12, "h": 8 },
+      "targets": [{ "expr": "process_resident_memory_bytes{job=\"trekking-backends\"}", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "lineWidth": 1, "fillOpacity": 15 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 27, "type": "timeseries", "title": "GC objects collected / sec by generation",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 43, "w": 12, "h": 7 },
+      "targets": [{ "expr": "sum by (generation) (rate(python_gc_objects_collected_total{job=\"trekking-backends\"}[1m]))", "legendFormat": "gen {{generation}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 28, "type": "timeseries", "title": "Open FDs over time",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 43, "w": 12, "h": 7 },
+      "targets": [{ "expr": "process_open_fds{job=\"trekking-backends\"}", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    { "id": 29, "type": "row", "title": "Business metrics", "collapsed": false, "gridPos": { "x": 0, "y": 50, "w": 24, "h": 1 } },
+
+    {
+      "id": 30, "type": "stat", "title": "Bookings (last 1h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "increase(trek_booking_attempts_total{outcome=\"success\"}[1h])", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 31, "type": "stat", "title": "Login success rate",
+      "description": "Fraction of login attempts that succeeded over last 5 m",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(auth_login_attempts_total{outcome=\"success\"}[5m])) / clamp_min(sum(rate(auth_login_attempts_total[5m])),1e-9)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "green", "value": 0.9 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 32, "type": "stat", "title": "Cache hit ratio",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(cache_lookups_total{result=~\"hit|miss|error\"}[5m])),1e-9)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "green", "value": 0.8 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 33, "type": "stat", "title": "Cache ops / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(cache_lookups_total[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 34, "type": "stat", "title": "Redis errors / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(redis_errors_total[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.1 }, { "color": "red", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 35, "type": "stat", "title": "Login failures / sec",
+      "description": "Spike = possible credential stuffing",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 51, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(auth_login_attempts_total{outcome=\"failure\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "red", "value": 2 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+
+    {
+      "id": 36, "type": "timeseries", "title": "Booking attempts by outcome",
+      "description": "success / conflict (duplicate or full) / rejected / error",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 55, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (outcome) (rate(trek_booking_attempts_total[1m]))", "legendFormat": "{{outcome}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 37, "type": "timeseries", "title": "Login attempts by outcome",
+      "description": "A spike in failure suggests credential stuffing",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 55, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (outcome) (rate(auth_login_attempts_total[1m]))", "legendFormat": "{{outcome}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 38, "type": "timeseries", "title": "Cache lookup breakdown (hit / miss / error / wait_fallback)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 63, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (result) (rate(cache_lookups_total[1m]))", "legendFormat": "{{result}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 39, "type": "timeseries", "title": "Cache hit ratio over time",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 63, "w": 6, "h": 8 },
+      "targets": [{
+        "expr": "sum(rate(cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(cache_lookups_total{result=~\"hit|miss|error\"}[5m])),1e-9)",
+        "legendFormat": "hit ratio", "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1, "custom": { "lineWidth": 2, "fillOpacity": 20 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "single" } }
+    },
+    {
+      "id": 40, "type": "timeseries", "title": "Redis errors / sec by component",
+      "description": "cache = degraded to DB, required = limiter/JWT state (user sees 503)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 18, "y": 63, "w": 6, "h": 8 },
+      "targets": [{ "expr": "sum by (component) (rate(redis_errors_total[1m]))", "legendFormat": "{{component}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 1, "fillOpacity": 15 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    { "id": 41, "type": "row", "title": "Security", "collapsed": false, "gridPos": { "x": 0, "y": 71, "w": 24, "h": 1 } },
+
+    {
+      "id": 42, "type": "stat", "title": "Login failures (last 5 m)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 72, "w": 6, "h": 4 },
+      "targets": [{ "expr": "increase(auth_login_attempts_total{outcome=\"failure\"}[5m])", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 10 }, { "color": "red", "value": 30 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 43, "type": "stat", "title": "403 Forbidden / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 6, "y": 72, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{status=\"403\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.2 }, { "color": "red", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 44, "type": "stat", "title": "401 Unauthorized / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 72, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{status=\"401\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "red", "value": 2 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+    {
+      "id": 45, "type": "stat", "title": "429 Rate-limited / sec",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 18, "y": 72, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{status=\"429\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "red", "value": 2 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value" }
+    },
+
+    {
+      "id": 46, "type": "timeseries", "title": "Login failures vs successes over time",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 76, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum(rate(auth_login_attempts_total{outcome=\"success\"}[1m]))", "legendFormat": "success", "refId": "A" },
+        { "expr": "sum(rate(auth_login_attempts_total{outcome=\"failure\"}[1m]))", "legendFormat": "failure", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "lineWidth": 2, "fillOpacity": 10 } }, "overrides": [{ "matcher": { "id": "byName", "options": "failure" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }] }] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 47, "type": "timeseries", "title": "Rate-limited requests by endpoint (top 10)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 76, "w": 12, "h": 8 },
+      "targets": [{ "expr": "topk(10, sum by (endpoint) (rate(http_requests_total{status=\"429\"}[1m])))", "legendFormat": "{{endpoint}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 48, "type": "timeseries", "title": "Auth & RBAC errors (401 / 403 / 422)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 84, "w": 12, "h": 7 },
+      "targets": [
+        { "expr": "sum(rate(http_requests_total{status=\"401\"}[1m]))", "legendFormat": "401 Unauthorized", "refId": "A" },
+        { "expr": "sum(rate(http_requests_total{status=\"403\"}[1m]))", "legendFormat": "403 Forbidden",    "refId": "B" },
+        { "expr": "sum(rate(http_requests_total{status=\"422\"}[1m]))", "legendFormat": "422 Unprocessable", "refId": "C" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 49, "type": "timeseries", "title": "5xx errors over time",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 84, "w": 12, "h": 7 },
+      "targets": [{ "expr": "sum by (endpoint) (rate(http_requests_total{status=~\"5..\"}[1m]))", "legendFormat": "{{endpoint}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2, "fillOpacity": 20 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    { "id": 50, "type": "row", "title": "Logs (Loki)", "collapsed": false, "gridPos": { "x": 0, "y": 91, "w": 24, "h": 1 } },
+
+    {
+      "id": 51, "type": "logs", "title": "Request logs for selected user",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "x": 0, "y": 92, "w": 24, "h": 10 },
+      "targets": [{
+        "expr": "{service=~\"backend-.*\"} | json | user_id=~\"$user_id\" | message=\"request completed\"",
+        "refId": "A",
+        "datasource": { "type": "loki", "uid": "loki" },
+        "queryType": "range"
+      }],
+      "options": { "showTime": true, "wrapLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "prettifyLogMessage": true }
+    },
+    {
+      "id": 52, "type": "logs", "title": "Warnings and errors (all services)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "x": 0, "y": 102, "w": 24, "h": 10 },
+      "targets": [{
+        "expr": "{service=~\"backend-.*\"} | json | level=~\"WARNING|ERROR\"",
+        "refId": "A",
+        "datasource": { "type": "loki", "uid": "loki" },
+        "queryType": "range"
+      }],
+      "options": { "showTime": true, "wrapLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "prettifyLogMessage": true }
+    },
+    {
+      "id": 53, "type": "logs", "title": "Celery worker logs",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "x": 0, "y": 112, "w": 24, "h": 7 },
+      "targets": [{
+        "expr": "{service=~\"worker|beat\"}",
+        "refId": "A",
+        "datasource": { "type": "loki", "uid": "loki" },
+        "queryType": "range"
+      }],
+      "options": { "showTime": true, "wrapLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "prettifyLogMessage": false }
+    },
+
+    { "id": 59, "type": "row", "title": "Service Health & Load Distribution", "collapsed": false, "gridPos": { "x": 0, "y": 119, "w": 24, "h": 1 } },
+
+    {
+      "id": 60, "type": "stat", "title": "backend-1  req/s",
+      "description": "Current request rate handled by backend-1",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{instance=\"backend-1:8000\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 2, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" }
+    },
+    {
+      "id": 61, "type": "stat", "title": "backend-2  req/s",
+      "description": "Current request rate handled by backend-2",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{instance=\"backend-2:8000\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 2, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" }
+    },
+    {
+      "id": 62, "type": "stat", "title": "backend-1  5xx / s",
+      "description": "Server errors from backend-1 — non-zero means this instance is failing",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{instance=\"backend-1:8000\",status=~\"5..\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.01 }, { "color": "red", "value": 0.1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 63, "type": "stat", "title": "backend-2  5xx / s",
+      "description": "Server errors from backend-2 — non-zero means this instance is failing",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(rate(http_requests_total{instance=\"backend-2:8000\",status=~\"5..\"}[1m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.01 }, { "color": "red", "value": 0.1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 64, "type": "stat", "title": "Instances healthy",
+      "description": "How many backends are currently up. Drops to 1 if one is down, 0 = full outage.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(up{job=\"trekking-backends\"} == 1)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 1 }, { "color": "green", "value": 2 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 65, "type": "stat", "title": "Service flaps (last 30 m)",
+      "description": "Number of up↔down state changes. Elevated = instance crashing and restarting.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 120, "w": 4, "h": 4 },
+      "targets": [{ "expr": "sum(changes(up{job=\"trekking-backends\"}[30m]))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 2 }, { "color": "red", "value": 4 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+
+    {
+      "id": 66, "type": "timeseries", "title": "Load distribution — req/s per instance",
+      "description": "Stacked view. The two bands should be roughly equal; a gap means nginx is concentrating load on one backend.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 124, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (instance) (rate(http_requests_total{job=\"trekking-backends\"}[1m]))", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 1, "fillOpacity": 25, "stacking": { "mode": "normal" } } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 67, "type": "timeseries", "title": "5xx error rate per instance",
+      "description": "If one line rises without the other, that instance is degraded. Helps isolate a bad deployment or memory leak.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 124, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (instance) (rate(http_requests_total{job=\"trekking-backends\",status=~\"5..\"}[1m]))", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2, "fillOpacity": 20 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    {
+      "id": 68, "type": "timeseries", "title": "p95 latency per instance",
+      "description": "Per-instance latency divergence points to a hot or overloaded worker.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 132, "w": 12, "h": 8 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(http_request_duration_seconds_bucket{job=\"trekking-backends\"}[1m])))", "legendFormat": "p95 {{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 69, "type": "timeseries", "title": "In-flight requests per instance",
+      "description": "Sustained in-flight count on one instance means it is saturated; the other is underutilised.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 132, "w": 12, "h": 8 },
+      "targets": [{ "expr": "http_requests_in_flight{job=\"trekking-backends\"}", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "lineWidth": 2, "fillOpacity": 20 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+
+    {
+      "id": 70, "type": "state-timeline", "title": "Service availability — up / down timeline",
+      "description": "Green = UP, red = DOWN. A gap or red band shows an outage window; recovery is when it turns green again.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 140, "w": 24, "h": 5 },
+      "targets": [{ "expr": "up{job=\"trekking-backends\"}", "legendFormat": "{{instance}}", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 70, "lineWidth": 0, "spanNulls": false },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] },
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red", "index": 0 }, "1": { "text": "UP", "color": "green", "index": 1 } } }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "alignValue": "left",
+        "rowHeight": 0.9,
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "single" }
+      }
+    },
+
+    {
+      "id": 71, "type": "timeseries", "title": "Load share % per instance",
+      "description": "Each line is that instance's percentage of total requests. 50/50 is perfect balance; a large gap means nginx is not spreading load evenly.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 145, "w": 12, "h": 7 },
+      "targets": [{
+        "expr": "sum by (instance) (rate(http_requests_total{job=\"trekking-backends\"}[1m])) / ignoring(instance) group_left sum(rate(http_requests_total{job=\"trekking-backends\"}[1m])) * 100",
+        "legendFormat": "{{instance}} share",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2, "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "last"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 72, "type": "timeseries", "title": "Error budget burn — 5xx + Redis errors combined",
+      "description": "Composite view of all failure signals per instance. Spikes here correlate with recovery events in the state timeline above.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 145, "w": 12, "h": 7 },
+      "targets": [
+        { "expr": "sum by (instance) (rate(http_requests_total{job=\"trekking-backends\",status=~\"5..\"}[1m]))", "legendFormat": "5xx {{instance}}", "refId": "A" },
+        { "expr": "sum(rate(redis_errors_total[1m]))", "legendFormat": "Redis errors (all)", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2, "fillOpacity": 10 } }, "overrides": [{ "matcher": { "id": "byName", "options": "Redis errors (all)" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }] }] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    }
+  ]
+}
