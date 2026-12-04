@@ -15,7 +15,7 @@ export const reset_password = async(formData)=>{
     return await API_Client.post('/reset-password', formData)
 }
 
-export const refreshAccessToken = async(refreshToken)=>{
+export const refreshAccessToken = async(_refreshToken)=>{
     return await API_Client.post('/refresh')
 }
 export const getCurrentUser = async()=>{

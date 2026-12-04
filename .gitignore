@@ -25,6 +25,8 @@ e2e/
 doc/
 !backend/tests/
 !backend/tests/**
+!frontend/src/__tests__/
+!frontend/src/__tests__/**
 
 # Environment and local secrets
 .env

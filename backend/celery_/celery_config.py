@@ -48,5 +48,5 @@ def create_celery_app():
 
 celery = create_celery_app()
 
-from .jobs import booking_history, daily_reminders, email_sending, monthly_report, outbox
+from .jobs import booking_history, daily_reminders, email_sending, monthly_report, outbox  # noqa: F401, E402
 
